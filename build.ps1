@@ -12,9 +12,11 @@ if (@($BuildOffline, $PreviewOnly, $FrameworkDependent).Where({ $_ }).Count -gt 
     throw 'Choose only one of -BuildOffline, -PreviewOnly, or -FrameworkDependent.'
 }
 $config = Get-Content -Raw -LiteralPath (Join-Path $projectRoot 'config/config.json') | ConvertFrom-Json
-$messageCommit = $config.walkable_or_msgs_commit
-if ($messageCommit -isnot [string] -or $messageCommit.Trim() -notmatch '^[0-9a-f]{40}$') {
-    throw 'Set walkable_or_msgs_commit in config/config.json to a full 40-character commit SHA.'
+foreach ($key in 'ros_tcp_endpoint_commit', 'walkable_or_msgs_commit') {
+    $commit = $config.$key
+    if ($commit -isnot [string] -or $commit.Trim() -notmatch '^[0-9a-f]{40}$') {
+        throw "Set $key in config/config.json to a full 40-character commit SHA."
+    }
 }
 
 $env:DOTNET_CLI_HOME = Join-Path $projectRoot 'build/dotnet-home'

@@ -10,9 +10,10 @@ $launcher = Join-Path $location 'ros-humble.cmd'
 $receiverRoot = Join-Path $location 'pointcloud_receiver'
 $receiverLauncher = Join-Path $receiverRoot 'start-receiver.cmd'
 $receiverConfig = Join-Path $receiverRoot 'configs\walkableOR.yaml'
-$receiverRev = '91be0b80cc6c114f48304f4d42491ac3507a5a18'
-$messagesConfig = if ($Offline) { 'C:\setup\offline.json' } else { 'C:\test-config.json' }
-$messagesRev = (Get-Content -Raw -LiteralPath $messagesConfig | ConvertFrom-Json).walkable_or_msgs_commit.Trim().ToLowerInvariant()
+$configPath = if ($Offline) { 'C:\setup\offline.json' } else { 'C:\test-config.json' }
+$sourceConfig = Get-Content -Raw -LiteralPath $configPath | ConvertFrom-Json
+$receiverRev = $sourceConfig.ros_tcp_endpoint_commit.Trim().ToLowerInvariant()
+$messagesRev = $sourceConfig.walkable_or_msgs_commit.Trim().ToLowerInvariant()
 $cli = 'C:\setup\Ros2HumbleCli.exe'
 $shared = @('--container', '--destination', $location)
 if ($Offline) { $shared += '--offline' }
@@ -156,7 +157,7 @@ function Test-ReceiverHandshake {
 }
 
 $plan = (Invoke-Installer (@('--print-plan') + $shared)) -join "`n"
-if ($plan -notmatch 'Build the WalkableOR receiver' -or !$plan.Contains($messagesRev) -or
+if ($plan -notmatch 'Build the WalkableOR receiver' -or !$plan.Contains($messagesRev) -or !$plan.Contains($receiverRev) -or
     $plan -notmatch 'Visual Studio 2019') {
     throw 'The default receiver plan should include the configured message commit and its compiler.'
 }

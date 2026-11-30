@@ -4,7 +4,8 @@ using System.Text;
 
 namespace Ros2Setup;
 
-internal sealed class ReceiverWorkspace(string rosRoot, string rosLauncher, string pythonHome, string messagesCommit, string log)
+internal sealed class ReceiverWorkspace(string rosRoot, string rosLauncher, string pythonHome,
+    string endpointCommit, string messagesCommit, string log)
 {
     private const string OwnerMarker = ".walkableor-workspace";
     private const string BuildMarker = ".walkableor-revision";
@@ -15,10 +16,11 @@ internal sealed class ReceiverWorkspace(string rosRoot, string rosLauncher, stri
     private string OverlaySetup => Path.Combine(InstallPrefix, "local_setup.bat");
     private string SourcePath => Path.Combine(_root, "src", "ROS-TCP-Endpoint");
     private string MessageSourcePath => Path.Combine(_root, "src", WalkableOrMessages.PackageName);
-    private string MessageRevisionPath => Path.Combine(MessageSourcePath, SourceMarker);
     private string Backups => Path.Combine(_root, ".walkableor-backups");
     private string RevisionPath => Path.Combine(_root, BuildMarker);
-    private string BuildRevision => $"ros_tcp_endpoint={ReceiverSources.Revision}\nwalkable_or_msgs={messagesCommit}";
+    private string BuildRevision => $"ros_tcp_endpoint={endpointCommit}\nwalkable_or_msgs={messagesCommit}";
+    public string EndpointCommit => endpointCommit;
+    public string MessagesCommit => messagesCommit;
     public string ConfigPath => ReceiverLayout.ConfigPath(rosRoot);
     public string Launcher => Path.Combine(_root, "start-receiver.cmd");
 
@@ -33,7 +35,7 @@ internal sealed class ReceiverWorkspace(string rosRoot, string rosLauncher, stri
             if (File.ReadAllText(marker) == "1")
             {
                 foreach (var path in new[] { Path.Combine(_root, "src"), SourcePath, MessageSourcePath,
-                    MessageRevisionPath, Backups,
+                    Path.Combine(SourcePath, SourceMarker), Path.Combine(MessageSourcePath, SourceMarker), Backups,
                     Path.Combine(_root, "build"), InstallPrefix, Path.Combine(_root, "log"),
                     Path.Combine(_root, ".colcon"), RevisionPath, Launcher })
                     RejectLink(path);
@@ -46,8 +48,8 @@ internal sealed class ReceiverWorkspace(string rosRoot, string rosLauncher, stri
 
     public bool HasVerifiedBuild() =>
         File.Exists(RevisionPath) && File.ReadAllText(RevisionPath) == BuildRevision &&
-        File.Exists(MessageRevisionPath) && File.ReadAllText(MessageRevisionPath) == messagesCommit &&
-        File.Exists(Path.Combine(MessageSourcePath, "package.xml")) &&
+        SourceMatches(SourcePath, endpointCommit) &&
+        SourceMatches(MessageSourcePath, messagesCommit) &&
         File.Exists(OverlaySetup) &&
         File.Exists(Path.Combine(InstallPrefix, "share", "ament_index", "resource_index", "rosidl_interfaces", WalkableOrMessages.PackageName)) &&
         File.Exists(Path.Combine(InstallPrefix, "lib", "ros_tcp_endpoint", "default_server_endpoint.exe"));
@@ -60,41 +62,17 @@ internal sealed class ReceiverWorkspace(string rosRoot, string rosLauncher, stri
         if (!File.Exists(marker)) File.WriteAllText(marker, "1");
         Directory.CreateDirectory(Path.GetDirectoryName(ConfigPath)!);
         Directory.CreateDirectory(Path.GetDirectoryName(SourcePath)!);
-        PrepareEndpointSource(endpointArchive);
-        PrepareMessageSource(messagesArchive);
-    }
-
-    private void PrepareEndpointSource(string archive)
-    {
-        if (Directory.Exists(SourcePath))
-        {
-            ReceiverSources.VerifyDirectory(SourcePath);
-            return;
-        }
-
-        var staging = Path.Combine(_root, $".endpoint-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(staging);
+        var staging = Path.Combine(_root, $".receiver-sources-{Guid.NewGuid():N}");
         try
         {
-            ReceiverSources.Extract(archive, staging);
-            Directory.Move(staging, SourcePath);
-        }
-        finally
-        {
-            if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
-        }
-    }
+            var endpoint = Path.Combine(staging, "endpoint");
+            ReceiverSources.Extract(endpointArchive, endpoint, endpointCommit);
+            var messages = WalkableOrMessages.Extract(messagesArchive, messagesCommit, staging);
+            File.WriteAllText(Path.Combine(endpoint, SourceMarker), endpointCommit);
+            File.WriteAllText(Path.Combine(messages, SourceMarker), messagesCommit);
 
-    private void PrepareMessageSource(string archive)
-    {
-        var staging = Path.Combine(_root, $".messages-{Guid.NewGuid():N}");
-        try
-        {
-            var source = WalkableOrMessages.Extract(archive, messagesCommit, staging);
-            File.WriteAllText(Path.Combine(source, SourceMarker), messagesCommit);
-            var existingCommit = File.Exists(MessageRevisionPath) ? File.ReadAllText(MessageRevisionPath) : null;
-            var paths = new List<string> { MessageSourcePath };
-            if (existingCommit != messagesCommit)
+            var paths = new List<string> { SourcePath, MessageSourcePath };
+            if (!SourceMatches(SourcePath, endpointCommit) || !SourceMatches(MessageSourcePath, messagesCommit))
                 paths.InsertRange(0, [Path.Combine(_root, "build"), InstallPrefix]);
 
             File.Delete(RevisionPath);
@@ -104,12 +82,20 @@ internal sealed class ReceiverWorkspace(string rosRoot, string rosLauncher, stri
                 Directory.CreateDirectory(backup);
                 Directory.Move(path, Path.Combine(backup, Path.GetFileName(path)));
             }
-            Directory.Move(source, MessageSourcePath);
+            Directory.Move(endpoint, SourcePath);
+            Directory.Move(messages, MessageSourcePath);
         }
         finally
         {
             if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
         }
+    }
+
+    private static bool SourceMatches(string source, string commit)
+    {
+        var revision = Path.Combine(source, SourceMarker);
+        return File.Exists(revision) && File.ReadAllText(revision) == commit &&
+            File.Exists(Path.Combine(source, "package.xml"));
     }
 
     public async Task BuildAsync()
@@ -137,7 +123,7 @@ internal sealed class ReceiverWorkspace(string rosRoot, string rosLauncher, stri
     public async Task VerifyAsync()
     {
         ValidateWorkspace();
-        ReceiverSources.VerifyDirectory(SourcePath);
+        ReceiverSources.VerifyDirectory(SourcePath, endpointCommit);
         var start = InRosShell($"""
             call "{OverlaySetup}" && python -c "import os; import yaml; from sensor_msgs.msg import PointCloud2; from ament_index_python.packages import get_package_prefix; from rosidl_runtime_py.get_interfaces import get_message_interfaces; from rosidl_runtime_py.utilities import get_message; from rclpy.type_support import check_for_type_support; package = 'walkable_or_msgs'; assert all(os.path.samefile(get_package_prefix(name), os.environ['WALKABLEOR_INSTALL']) for name in ('ros_tcp_endpoint', package)); messages = get_message_interfaces([package])[package]; assert messages; [check_for_type_support(get_message(package + '/' + name)) for name in messages]" && ros2 run ros_tcp_endpoint default_server_endpoint --help
             """);

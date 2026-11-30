@@ -44,11 +44,16 @@ public sealed class Installation : IInstallation, IDisposable
         _payload = _offline ? Path.Combine(artifactDirectory, "payload") : _scratch;
         _mirror = Path.Combine(_payload, "conda");
         var bundle = _offline && options.WalkableOrReceiver ? OfflineManifest.Read(offlineManifest) : null;
-        var messagesCommit = options.WalkableOrReceiver ? ResolveMessageCommit(options.WalkableOrMessagesCommit, bundle) : null;
-        var receiver = messagesCommit is null ? null : new ReceiverWorkspace(_destination, Launcher, _workspace, messagesCommit, _log);
+        if (bundle is not null && bundle.Release != Release)
+            throw new InvalidDataException($"This offline bundle does not match the ROS release {Release}.");
+        var endpointCommit = options.WalkableOrReceiver ? ResolveSourceCommit(ReceiverSources.PackageName,
+            options.WalkableOrEndpointCommit, SetupConfiguration.DefaultEndpointCommit, bundle?.EndpointCommit, bundle?.EndpointSha256) : null;
+        var messagesCommit = options.WalkableOrReceiver ? ResolveSourceCommit(WalkableOrMessages.PackageName,
+            options.WalkableOrMessagesCommit, SetupConfiguration.DefaultMessageCommit, bundle?.MessagesCommit, bundle?.MessagesSha256) : null;
+        var receiver = endpointCommit is null ? null : new ReceiverWorkspace(_destination, Launcher, _workspace, endpointCommit, messagesCommit!, _log);
         receiver?.ValidateWorkspace();
         var rebuildReceiver = receiver is not null && !receiver.HasVerifiedBuild();
-        var receiverSource = receiver is null ? null : Path.Combine(_payload, ReceiverSources.OfflineFileName);
+        var receiverSource = endpointCommit is null ? null : Path.Combine(_payload, ReceiverSources.ArchiveName(endpointCommit));
         var messagesSource = messagesCommit is null ? null : Path.Combine(_payload, WalkableOrMessages.ArchiveName(messagesCommit));
 
         var ros = Get("ros");
@@ -80,7 +85,8 @@ public sealed class Installation : IInstallation, IDisposable
                 async () =>
                 {
                     foreach (var asset in needed) await Payloads.VerifyAsync(AssetPath(asset), asset.Sha256);
-                    if (receiverSource is not null) ReceiverSources.VerifyArchive(receiverSource);
+                    if (receiverSource is not null)
+                        await ReceiverSources.VerifyOfflineAsync(receiverSource, endpointCommit!, bundle!.EndpointSha256!);
                     if (messagesSource is not null)
                         await WalkableOrMessages.VerifyOfflineAsync(messagesSource, messagesCommit!, bundle!.MessagesSha256!);
                     if (environmentNeeded)
@@ -173,19 +179,19 @@ public sealed class Installation : IInstallation, IDisposable
         Add("Verify the ROS command prompt",
             $"Load {Launcher}, run ros2 --help, and initialize a Python node with {options.Rmw}.",
             VerifyRosAsync);
-        if (receiver is not null) AddReceiverSteps(receiver, receiverSource!, messagesSource!, messagesCommit!, rebuildReceiver);
+        if (receiver is not null) AddReceiverSteps(receiver, receiverSource!, messagesSource!, rebuildReceiver);
     }
 
-    private static string ResolveMessageCommit(string? requested, OfflineManifest? bundle)
+    private string ResolveSourceCommit(string package, string? requested, string defaultCommit,
+        string? bundledCommit, string? bundledHash)
     {
-        var selected = requested is null ? null : SetupConfiguration.NormalizeMessageCommit(requested);
-        if (bundle is null) return selected ?? SetupConfiguration.DefaultMessageCommit;
-        if (bundle.Release != Release || bundle.MessagesCommit is null || bundle.MessagesSha256 is not { Length: 64 } hash ||
-            !hash.All(Uri.IsHexDigit))
-            throw new InvalidDataException("This offline bundle has no valid walkable_or_msgs payload metadata. Rebuild the offline installer or clear the receiver option.");
-        var bundled = SetupConfiguration.NormalizeMessageCommit(bundle.MessagesCommit);
+        var selected = requested is null ? null : SetupConfiguration.NormalizeCommit(requested);
+        if (!_offline) return selected ?? defaultCommit;
+        if (bundledCommit is null || bundledHash is not { Length: 64 } || !bundledHash.All(Uri.IsHexDigit))
+            throw new InvalidDataException($"This offline bundle has no valid {package} payload metadata. Rebuild the offline installer or clear the receiver option.");
+        var bundled = SetupConfiguration.NormalizeCommit(bundledCommit);
         if (selected is not null && selected != bundled)
-            throw new ArgumentException($"This offline installer contains walkable_or_msgs commit {bundled}. Rebuild the bundle to use a different commit.");
+            throw new ArgumentException($"This offline installer contains {package} commit {bundled}. Rebuild the bundle to use a different commit.");
         return bundled;
     }
 
@@ -403,23 +409,23 @@ public sealed class Installation : IInstallation, IDisposable
         });
     }
 
-    private void AddReceiverSteps(ReceiverWorkspace receiver, string source, string messagesSource, string messagesCommit, bool rebuild)
+    private void AddReceiverSteps(ReceiverWorkspace receiver, string source, string messagesSource, bool rebuild)
     {
         if (!rebuild)
         {
-            _reused.Add($"WalkableOR endpoint build at revision {ReceiverSources.Revision} with walkable_or_msgs at {messagesCommit}");
+            _reused.Add($"WalkableOR endpoint build at revision {receiver.EndpointCommit} with walkable_or_msgs at {receiver.MessagesCommit}");
         }
         else
         {
-            var input = _offline ? source : ReceiverSources.Upstream.Url;
+            var input = _offline ? source : ReceiverSources.ArchiveUrl(receiver.EndpointCommit);
             Add("Prepare WalkableOR endpoint sources",
-                $"Verify endpoint revision {ReceiverSources.Revision} from {input}.\n" +
-                $"Stage walkable_or_msgs commit {messagesCommit} from {messagesSource}.\n" +
+                $"Verify endpoint revision {receiver.EndpointCommit} from {input}.\n" +
+                $"Stage walkable_or_msgs commit {receiver.MessagesCommit} from {messagesSource}.\n" +
                 $"Prepare the workspace and its config folder at {Path.GetDirectoryName(receiver.ConfigPath)}. " +
-                "When switching revisions, preserve old message sources and build outputs in .walkableor-backups.",
+                "When switching revisions, preserve old sources and build outputs in .walkableor-backups.",
                 async progress =>
                 {
-                    if (!_offline) await ReceiverSources.PrepareAsync(_scratch, source, progress);
+                    if (!_offline) await ReceiverSources.PrepareAsync(receiver.EndpointCommit, _scratch, source, progress);
                     progress?.Report(new StepProgress(null, "Preparing the workspace…"));
                     await Task.Run(() => receiver.PrepareSources(source, messagesSource));
                 });

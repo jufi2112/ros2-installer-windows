@@ -20,6 +20,7 @@ static async Task<int> MainAsync(string[] args)
               --no-walkableor-receiver Skip the WalkableOR point cloud receiver and its desktop shortcut
               --walkableor-project PATH  Copy the config from this WalkableOR project folder
               --replace-walkableor-config  Allow replacing a different existing receiver config
+              --walkableor-endpoint-commit SHA  Override the default endpoint commit. Keep the default unless asked to change it.
               --walkableor-msgs-commit SHA  Override the default with a full commit SHA from main. Keep the default unless asked to change it.
               --no-start-menu          Skip the Start menu shortcut
               --desktop                Create a desktop shortcut
@@ -76,6 +77,7 @@ static async Task<int> MainAsync(string[] args)
                 case "--no-walkableor-receiver": options = options with { WalkableOrReceiver = false }; break;
                 case "--walkableor-project": options = options with { WalkableOrProject = Value() }; break;
                 case "--replace-walkableor-config": options = options with { ReplaceWalkableOrConfig = true }; break;
+                case "--walkableor-endpoint-commit": options = options with { WalkableOrEndpointCommit = Value() }; break;
                 case "--walkableor-msgs-commit": options = options with { WalkableOrMessagesCommit = Value() }; break;
                 case "--no-start-menu": options = options with { StartMenu = false }; break;
                 case "--desktop": options = options with { Desktop = true }; break;
@@ -91,6 +93,8 @@ static async Task<int> MainAsync(string[] args)
             throw new ArgumentException("--replace-walkableor-config requires --walkableor-project.");
         if (options.WalkableOrMessagesCommit is not null && !options.WalkableOrReceiver)
             throw new ArgumentException("--walkableor-msgs-commit requires the WalkableOR receiver.");
+        if (options.WalkableOrEndpointCommit is not null && !options.WalkableOrReceiver)
+            throw new ArgumentException("--walkableor-endpoint-commit requires the WalkableOR receiver.");
 
         install = new Installation(options, AppContext.BaseDirectory, container, offline);
         foreach (var reused in install.Reused) Console.WriteLine($"Reuse: {reused}");

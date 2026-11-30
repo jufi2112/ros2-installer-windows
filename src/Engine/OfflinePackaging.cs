@@ -22,10 +22,11 @@ public static class OfflinePackaging
         foreach (var asset in Payloads.All.Where(asset => asset.Group is not ("vs" or "receiver")))
             await WindowsOperations.DownloadAsync(asset, Path.Combine(payload, asset.File));
 
-        Console.WriteLine("Preparing the pinned WalkableOR endpoint source.");
-        var receiver = Path.Combine(payload, ReceiverSources.OfflineFileName);
-        await ReceiverSources.PrepareAsync(root, receiver);
-        ReceiverSources.VerifyArchive(receiver);
+        var endpointCommit = SetupConfiguration.DefaultEndpointCommit;
+        Console.WriteLine($"Preparing ROS TCP Endpoint at {endpointCommit}.");
+        var receiver = Path.Combine(payload, ReceiverSources.ArchiveName(endpointCommit));
+        var endpointHash = await ReceiverSources.PrepareAsync(endpointCommit, root, receiver);
+        await ReceiverSources.VerifyOfflineAsync(receiver, endpointCommit, endpointHash);
 
         var messagesCommit = SetupConfiguration.DefaultMessageCommit;
         Console.WriteLine($"Preparing walkable_or_msgs at {messagesCommit}.");
@@ -64,7 +65,7 @@ public static class OfflinePackaging
             lines.Add($"{digest}  {Path.GetRelativePath(layout, file)}");
         }
         await File.WriteAllLinesAsync(Path.Combine(layout, "layout.sha256"), lines);
-        var manifest = new OfflineManifest("release-humble-20260220", messagesCommit, messagesHash);
+        var manifest = new OfflineManifest("release-humble-20260220", endpointCommit, endpointHash, messagesCommit, messagesHash);
         await File.WriteAllTextAsync(Path.Combine(root, OfflineManifest.FileName), JsonSerializer.Serialize(manifest));
     }
 }

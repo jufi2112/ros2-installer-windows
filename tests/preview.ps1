@@ -83,6 +83,8 @@ Invoke-Scenario {
     Select-Choice 'DeferReceiverConfig'
     $messageChoice = (Find-Control $window 'UseDefaultMessageCommit').GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
     if (!$messageChoice.Current.IsSelected) { throw 'The default message commit should be selected.' }
+    $endpointChoice = (Find-Control $window 'UseDefaultEndpointCommit').GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+    if (!$endpointChoice.Current.IsSelected) { throw 'The default endpoint commit should be selected.' }
     $dds = (Find-Control $window 'Dds').GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern)
     if ($dds.Current.GetSelection()[0].Current.Name -notlike 'Cyclone DDS*rmw_cyclonedds_cpp') {
         throw 'Cyclone DDS should be selected by default.'
@@ -105,6 +107,9 @@ Invoke-Scenario {
     $config = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../config/config.json') | ConvertFrom-Json
     if (!$details.Contains($config.walkable_or_msgs_commit.Trim().ToLowerInvariant())) {
         throw 'The review should show the configured default message commit.'
+    }
+    if (!$details.Contains($config.ros_tcp_endpoint_commit.Trim().ToLowerInvariant())) {
+        throw 'The review should show the configured default endpoint commit.'
     }
     if ($details -notmatch '(?s)Verify ROS 2 command prompt.*Prepare WalkableOR endpoint source.*Build the WalkableOR receiver.*Verify the WalkableOR receiver.*Create Start Point Cloud Receiver shortcut') {
         throw 'The WalkableOR build and shortcut should follow ROS verification.'
@@ -141,11 +146,19 @@ Invoke-Scenario {
     }
     $customCommit = '0123456789abcdef0123456789abcdef01234567'
     (Find-Control $window 'MessageCommit').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($customCommit)
+    Select-Choice 'UseCustomEndpointCommit'
+    Invoke-Button 'NextButton'
+    if ((Find-Control $window 'SettingsError').Current.Name -notlike '*40-character commit SHA*') {
+        throw 'A custom endpoint commit requires a full SHA.'
+    }
+    $endpointCommit = '91be0b80cc6c114f48304f4d42491ac3507a5a18'
+    (Find-Control $window 'EndpointCommit').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($endpointCommit)
     $toggle = (Find-Control $window 'Transparency').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
     $toggle.Toggle()
     Invoke-Button 'NextButton'
     Wait-Status 'Review installation'
     if (!(Get-Details).Contains($customCommit)) { throw 'The review should show the selected custom message commit.' }
+    if (!(Get-Details).Contains($endpointCommit)) { throw 'The review should show the selected custom endpoint commit.' }
     Invoke-Button 'NextButton'
     Wait-Status 'ROS 2 Humble is ready'
     $overall = Get-ProgressBar 'OverallProgress'

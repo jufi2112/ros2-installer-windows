@@ -15,7 +15,8 @@ public sealed record Options(
     bool WalkableOrReceiver = true,
     string? WalkableOrProject = null,
     bool ReplaceWalkableOrConfig = false,
-    string? WalkableOrMessagesCommit = null)
+    string? WalkableOrMessagesCommit = null,
+    string? WalkableOrEndpointCommit = null)
 {
     public string Rmw => Dds == Middleware.Cyclone ? "rmw_cyclonedds_cpp" : "rmw_fastrtps_cpp";
 }

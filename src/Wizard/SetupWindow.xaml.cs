@@ -26,6 +26,10 @@ public partial class SetupWindow : Window
         StartMenu.IsChecked = defaults.StartMenu;
         Transparency.IsChecked = defaults.Transparency;
         WalkableOrReceiver.IsChecked = defaults.WalkableOrReceiver;
+        UseDefaultEndpointCommit.IsChecked = true;
+        DefaultEndpointCommitLabel.Text = offline ? "Use the commit bundled with this installer"
+            : $"Use the default commit ({SetupConfiguration.DefaultEndpointCommit})";
+        UseCustomEndpointCommit.Visibility = offline ? Visibility.Collapsed : Visibility.Visible;
         UseDefaultMessageCommit.IsChecked = true;
         DefaultMessageCommitLabel.Text = offline ? "Use the commit bundled with this installer"
             : $"Use the default commit ({SetupConfiguration.DefaultMessageCommit})";
@@ -72,13 +76,15 @@ public partial class SetupWindow : Window
             else if (includeReceiver && DeferReceiverConfig.IsChecked != true)
                 throw new ArgumentException("Choose a local WalkableOR project or choose to supply the configuration later.");
 
+            var endpointCommit = includeReceiver && UseCustomEndpointCommit.IsChecked == true
+                ? SetupConfiguration.NormalizeCommit(EndpointCommit.Text) : null;
             var messageCommit = includeReceiver && UseCustomMessageCommit.IsChecked == true
-                ? SetupConfiguration.NormalizeMessageCommit(MessageCommit.Text) : null;
+                ? SetupConfiguration.NormalizeCommit(MessageCommit.Text) : null;
             var options = new Options(Destination.Text.Trim(), Dds.SelectedIndex == 0 ? Middleware.Cyclone : Middleware.Fast,
                 Development.IsChecked == true, Visualization.IsChecked == true, Graphviz.IsChecked == true,
                 OpenCv.IsChecked == true, StartMenu.IsChecked == true, Desktop.IsChecked == true,
                 Transparency.IsChecked == true, includeReceiver, project,
-                project is not null && ReplaceWalkableOrConfig.IsChecked == true, messageCommit);
+                project is not null && ReplaceWalkableOrConfig.IsChecked == true, messageCommit, endpointCommit);
             var installation = _plan(options);
             _installation = installation;
             _transparency = options.Transparency;
