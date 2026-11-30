@@ -7,6 +7,8 @@ internal static class Program
     private static void Main()
     {
         var app = new Application();
-        app.Run(new SetupWindow(options => new Installation(options, AppContext.BaseDirectory)));
+        var directory = AppContext.BaseDirectory;
+        app.Run(new SetupWindow(options => new Installation(options, directory),
+            offline: Installation.HasOfflineBundle(directory)));
     }
 }

@@ -30,18 +30,26 @@ public sealed class Installation : IInstallation, IDisposable
     private RosEnvironment? _environment;
     private int _next;
 
+    public static bool HasOfflineBundle(string artifactDirectory) =>
+        File.Exists(Path.Combine(artifactDirectory, OfflineManifest.FileName));
+
     public Installation(Options options, string artifactDirectory, bool container = false, bool forceOffline = false)
     {
         ValidatePlatform(container);
         _options = options;
         _destination = ValidateDestination(options.Destination);
         _workspace = Path.Combine(_destination, ".ros2-dependencies", ".pixi", "envs", "default");
-        _offline = forceOffline || File.Exists(Path.Combine(artifactDirectory, "offline.json"));
+        var offlineManifest = Path.Combine(artifactDirectory, OfflineManifest.FileName);
+        _offline = forceOffline || HasOfflineBundle(artifactDirectory);
         _payload = _offline ? Path.Combine(artifactDirectory, "payload") : _scratch;
         _mirror = Path.Combine(_payload, "conda");
-        var receiver = options.WalkableOrReceiver ? new ReceiverWorkspace(_destination, Launcher, _log) : null;
+        var bundle = _offline && options.WalkableOrReceiver ? OfflineManifest.Read(offlineManifest) : null;
+        var messagesCommit = options.WalkableOrReceiver ? ResolveMessageCommit(options.WalkableOrMessagesCommit, bundle) : null;
+        var receiver = messagesCommit is null ? null : new ReceiverWorkspace(_destination, Launcher, _workspace, messagesCommit, _log);
         receiver?.ValidateWorkspace();
+        var rebuildReceiver = receiver is not null && !receiver.HasVerifiedBuild();
         var receiverSource = receiver is null ? null : Path.Combine(_payload, ReceiverSources.OfflineFileName);
+        var messagesSource = messagesCommit is null ? null : Path.Combine(_payload, WalkableOrMessages.ArchiveName(messagesCommit));
 
         var ros = Get("ros");
         var pixi = Get("pixi");
@@ -50,38 +58,47 @@ public sealed class Installation : IInstallation, IDisposable
         var hasRos = ExistingRos();
         _hadRosAtReview = hasRos;
         var hasVc = HasVcRuntime();
-        var hasVs = options.Development && FindBuildTools();
+        var requiresBuildTools = options.Development || rebuildReceiver;
+        var hasVs = requiresBuildTools && FindBuildTools() is not null;
         var environmentNeeded = !ExistingEnvironment();
         var needed = new List<Payload>();
         if (!hasRos || environmentNeeded) needed.Add(ros);
         if (environmentNeeded) needed.Add(pixi);
         if (!hasVc) needed.Add(vc);
-        if (options.Development && !hasVs && !_offline) needed.Add(vs);
+        if (requiresBuildTools && !hasVs && !_offline) needed.Add(vs);
 
         // Review-time checks are read-only. Hashing stays in the first confirmed offline action.
         if (_offline)
         {
             foreach (var asset in needed)
                 RequireFile(AssetPath(asset));
-            if (options.Development && !hasVs)
+            if (requiresBuildTools && !hasVs)
                 RequireFile(Path.Combine(_payload, "vs-layout", "layout.sha256"));
             if (receiverSource is not null) RequireFile(receiverSource);
+            if (messagesSource is not null) RequireFile(messagesSource);
             Add("Verify offline payloads", $"Check the selected package files against SHA-256 checksums in {_payload}.",
                 async () =>
                 {
                     foreach (var asset in needed) await Payloads.VerifyAsync(AssetPath(asset), asset.Sha256);
                     if (receiverSource is not null) ReceiverSources.VerifyArchive(receiverSource);
+                    if (messagesSource is not null)
+                        await WalkableOrMessages.VerifyOfflineAsync(messagesSource, messagesCommit!, bundle!.MessagesSha256!);
                     if (environmentNeeded)
                     {
                         _environment = RosEnvironment.FromArchive(AssetPath(ros));
                         foreach (var asset in _environment.Select(_options))
                             await Payloads.VerifyAsync(RosEnvironment.MirrorPath(_mirror, asset), asset.Sha256);
                     }
-                    if (options.Development && !hasVs) await VerifyLayoutAsync(vs);
+                    if (requiresBuildTools && !hasVs) await VerifyLayoutAsync(vs);
                 });
         }
         else
         {
+            if (rebuildReceiver)
+                Add("Download WalkableOR message definitions",
+                    $"Check that commit {messagesCommit} is in the walkable_or_msgs main branch history.\n" +
+                    $"Download and validate {WalkableOrMessages.ArchiveUrl(messagesCommit!)}.",
+                    progress => WalkableOrMessages.DownloadAsync(messagesCommit!, messagesSource!, progress));
             foreach (var asset in needed)
             {
                 Add($"Download {asset.File}", $"Download from {asset.Url}\nVerify SHA-256 and save to {_scratch}.",
@@ -110,7 +127,7 @@ public sealed class Installation : IInstallation, IDisposable
         {
             var description = "Set up the pinned Python 3.10 environment and native runtime dependencies.";
             if (options.Development) description += " Include CMake, colcon, and C++ headers.";
-            else if (receiver is not null) description += " Include the Python build tools for the WalkableOR receiver.";
+            else if (receiver is not null) description += " Include CMake and colcon to build the WalkableOR receiver and its ROS interfaces.";
             if (options.Visualization || options.Graphviz) description += " Include Qt, RViz dependencies, and PyQt.";
             if (options.Graphviz) description += " Include Graphviz and its Python bindings.";
             if (options.OpenCv) description += " Include OpenCV and its Python bindings.";
@@ -122,7 +139,7 @@ public sealed class Installation : IInstallation, IDisposable
         else _reused.Add($"Pinned ROS dependencies in {_workspace}");
 
         if (hasVs) _reused.Add("Visual Studio 2019 C++ toolchain and Windows SDK");
-        else if (options.Development)
+        else if (requiresBuildTools)
         {
             var executable = _offline ? Path.Combine(_payload, "vs-layout", vs.File) : AssetPath(vs);
             var arguments = BuildToolsArguments(_offline);
@@ -140,6 +157,11 @@ public sealed class Installation : IInstallation, IDisposable
                 PatchRosAsync);
         }
 
+        if (options.Development || receiver is not null)
+            Add("Set dependency paths in ROS CMake packages",
+                $"Point the Humble release's CMake package files to Python, NumPy, and other dependencies in {_workspace}.",
+                () => Task.Run(() => RosEnvironment.RelocateCMakeDependencies(_destination, _workspace)));
+
         Add("Create the ROS 2 uninstaller",
             $"Create {Uninstaller} and its support scripts in {_destination}.",
             () => Task.Run(() => UninstallerFiles.Write(_destination, Release)));
@@ -151,7 +173,20 @@ public sealed class Installation : IInstallation, IDisposable
         Add("Verify the ROS command prompt",
             $"Load {Launcher}, run ros2 --help, and initialize a Python node with {options.Rmw}.",
             VerifyRosAsync);
-        if (receiver is not null) AddReceiverSteps(receiver, receiverSource!);
+        if (receiver is not null) AddReceiverSteps(receiver, receiverSource!, messagesSource!, messagesCommit!, rebuildReceiver);
+    }
+
+    private static string ResolveMessageCommit(string? requested, OfflineManifest? bundle)
+    {
+        var selected = requested is null ? null : SetupConfiguration.NormalizeMessageCommit(requested);
+        if (bundle is null) return selected ?? SetupConfiguration.DefaultMessageCommit;
+        if (bundle.Release != Release || bundle.MessagesCommit is null || bundle.MessagesSha256 is not { Length: 64 } hash ||
+            !hash.All(Uri.IsHexDigit))
+            throw new InvalidDataException("This offline bundle has no valid walkable_or_msgs payload metadata. Rebuild the offline installer or clear the receiver option.");
+        var bundled = SetupConfiguration.NormalizeMessageCommit(bundle.MessagesCommit);
+        if (selected is not null && selected != bundled)
+            throw new ArgumentException($"This offline installer contains walkable_or_msgs commit {bundled}. Rebuild the bundle to use a different commit.");
+        return bundled;
     }
 
     public IReadOnlyList<Step> Steps => _plan.Select(item => item.Step).ToArray();
@@ -206,7 +241,7 @@ public sealed class Installation : IInstallation, IDisposable
     private string AssetPath(Payload asset) => Path.Combine(_payload, asset.File);
     private string EnvironmentStamp =>
         $"{Release}: {_options.Development} {_options.Visualization || _options.Graphviz} {_options.Graphviz} {_options.OpenCv}" +
-        (_options.WalkableOrReceiver && !_options.Development ? " walkableor-colcon" : "");
+        (_options.WalkableOrReceiver && !_options.Development ? " walkableor-interface-build" : "");
     private string EnvironmentStampPath => Path.Combine(_destination, ".ros2-environment");
 
     private bool ExistingRos()
@@ -223,7 +258,7 @@ public sealed class Installation : IInstallation, IDisposable
         File.Exists(EnvironmentStampPath) && File.ReadAllText(EnvironmentStampPath) == EnvironmentStamp &&
         File.Exists(Path.Combine(_workspace, "python.exe")) &&
         File.Exists(Path.Combine(_workspace, "Library", "bin", "libssl-1_1-x64.dll")) &&
-        (!_options.Development || File.Exists(Path.Combine(_workspace, "Library", "bin", "cmake.exe"))) &&
+        (!(_options.Development || _options.WalkableOrReceiver) || File.Exists(Path.Combine(_workspace, "Library", "bin", "cmake.exe"))) &&
         (!_options.WalkableOrReceiver || File.Exists(Path.Combine(_workspace, "Scripts", "colcon.exe"))) &&
         (!_options.Graphviz || File.Exists(Path.Combine(_workspace, "Library", "bin", "dot.exe")));
 
@@ -368,31 +403,34 @@ public sealed class Installation : IInstallation, IDisposable
         });
     }
 
-    private void AddReceiverSteps(ReceiverWorkspace receiver, string source)
+    private void AddReceiverSteps(ReceiverWorkspace receiver, string source, string messagesSource, string messagesCommit, bool rebuild)
     {
-        if (receiver.HasVerifiedBuild())
+        if (!rebuild)
         {
-            _reused.Add($"WalkableOR endpoint build at revision {ReceiverSources.Revision}");
+            _reused.Add($"WalkableOR endpoint build at revision {ReceiverSources.Revision} with walkable_or_msgs at {messagesCommit}");
         }
         else
         {
             var input = _offline ? source : ReceiverSources.Upstream.Url;
-            Add("Prepare WalkableOR endpoint source",
-                $"Verify revision {ReceiverSources.Revision} from {input}.\n" +
-                $"Prepare the workspace and its config folder at {Path.GetDirectoryName(receiver.ConfigPath)}.",
+            Add("Prepare WalkableOR endpoint sources",
+                $"Verify endpoint revision {ReceiverSources.Revision} from {input}.\n" +
+                $"Stage walkable_or_msgs commit {messagesCommit} from {messagesSource}.\n" +
+                $"Prepare the workspace and its config folder at {Path.GetDirectoryName(receiver.ConfigPath)}. " +
+                "When switching revisions, preserve old message sources and build outputs in .walkableor-backups.",
                 async progress =>
                 {
                     if (!_offline) await ReceiverSources.PrepareAsync(_scratch, source, progress);
                     progress?.Report(new StepProgress(null, "Preparing the workspace…"));
-                    await Task.Run(() => receiver.PrepareSource(source));
+                    await Task.Run(() => receiver.PrepareSources(source, messagesSource));
                 });
             Add("Build the WalkableOR receiver",
-                $"Run colcon build --base-paths src --merge-install --packages-select ros_tcp_endpoint in {Path.GetDirectoryName(receiver.Launcher)}.",
+                $"Build ros_tcp_endpoint and walkable_or_msgs with colcon in {Path.GetDirectoryName(receiver.Launcher)}. " +
+                "Load the Visual Studio 2019 x64 developer environment and generate the ROS interfaces with CMake.",
                 receiver.BuildAsync);
         }
 
         Add("Verify the WalkableOR receiver",
-            "Load the overlay and check that the endpoint, PyYAML, and PointCloud2 are available.",
+            "Load the overlay and check the endpoint, PyYAML, PointCloud2, and generated walkable_or_msgs Python type support.",
             receiver.VerifyAsync);
         if (_options.WalkableOrProject is { } project)
         {
@@ -428,20 +466,20 @@ public sealed class Installation : IInstallation, IDisposable
         return new[] { "vcruntime140_1.dll", "msvcp140.dll" }.All(name => File.Exists(Path.Combine(system, name)));
     }
 
-    private static bool FindBuildTools()
+    internal static string? FindBuildTools()
     {
         var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
         var vswhere = Path.Combine(programFiles, "Microsoft Visual Studio", "Installer", "vswhere.exe");
-        if (!File.Exists(vswhere)) return false;
+        if (!File.Exists(vswhere)) return null;
         using var process = Process.Start(new ProcessStartInfo(vswhere)
         {
-            Arguments = $"-products * -version [16.0,17.0) -requires {Compiler} {Sdk} -property installationPath",
+            Arguments = $"-latest -products * -version [16.0,17.0) -requires {Compiler} {Sdk} -property installationPath",
             RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true
         });
-        if (process is null) return false;
-        var result = process.StandardOutput.ReadToEnd();
+        if (process is null) return null;
+        var result = process.StandardOutput.ReadToEnd().Trim();
         process.WaitForExit();
-        return process.ExitCode == 0 && !string.IsNullOrWhiteSpace(result);
+        return process.ExitCode == 0 && Directory.Exists(result) ? result : null;
     }
 
     internal static string[] BuildToolsArguments(bool offline) =>

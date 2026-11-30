@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text.Json;
 
 namespace Ros2Setup;
 
@@ -25,6 +26,11 @@ public static class OfflinePackaging
         var receiver = Path.Combine(payload, ReceiverSources.OfflineFileName);
         await ReceiverSources.PrepareAsync(root, receiver);
         ReceiverSources.VerifyArchive(receiver);
+
+        var messagesCommit = SetupConfiguration.DefaultMessageCommit;
+        Console.WriteLine($"Preparing walkable_or_msgs at {messagesCommit}.");
+        var messagesPath = Path.Combine(payload, WalkableOrMessages.ArchiveName(messagesCommit));
+        var messagesHash = await WalkableOrMessages.DownloadAsync(messagesCommit, messagesPath);
 
         var ros = Payloads.All.Single(asset => asset.Group == "ros");
         var environment = RosEnvironment.FromArchive(Path.Combine(payload, ros.File));
@@ -58,6 +64,7 @@ public static class OfflinePackaging
             lines.Add($"{digest}  {Path.GetRelativePath(layout, file)}");
         }
         await File.WriteAllLinesAsync(Path.Combine(layout, "layout.sha256"), lines);
-        await File.WriteAllTextAsync(Path.Combine(root, "offline.json"), """{"release":"release-humble-20260220"}""");
+        var manifest = new OfflineManifest("release-humble-20260220", messagesCommit, messagesHash);
+        await File.WriteAllTextAsync(Path.Combine(root, OfflineManifest.FileName), JsonSerializer.Serialize(manifest));
     }
 }

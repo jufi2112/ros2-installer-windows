@@ -48,7 +48,8 @@ internal static class Program
                 new("Create the ROS 2 uninstaller", "Add the clickable uninstaller to the installation folder."),
                 new("Configure ROS command prompt", $"RMW_IMPLEMENTATION={options.Rmw}")
             };
-            if (options.Development) steps.Add(new("Install C++ development tools", "Set up the Visual Studio 2019 C++ workload.", true));
+            if (options.Development || options.WalkableOrReceiver)
+                steps.Add(new("Install C++ development tools", "Set up the Visual Studio 2019 C++ workload.", true));
             if (options.Visualization || options.Graphviz) steps.Add(new("Configure visualization", "Set up Qt and the selected visualization tools."));
             if (options.OpenCv) steps.Add(new("Configure OpenCV examples", "Install OpenCV runtime dependencies."));
             if (options.StartMenu) steps.Add(new("Create Start menu shortcut", "Add a shortcut for the current user."));
@@ -56,9 +57,10 @@ internal static class Program
             steps.Add(new("Verify ROS 2 command prompt", "Load the selected middleware and check the ROS CLI."));
             if (options.WalkableOrReceiver)
             {
-                steps.Add(new("Prepare WalkableOR endpoint source", "Verify the pinned source and prepare the workspace."));
-                steps.Add(new("Build the WalkableOR receiver", "Build the endpoint with colcon in the private Python environment."));
-                steps.Add(new("Verify the WalkableOR receiver", "Check the installed endpoint and PointCloud2 support."));
+                var commit = options.WalkableOrMessagesCommit ?? SetupConfiguration.DefaultMessageCommit;
+                steps.Add(new("Prepare WalkableOR endpoint sources", $"Prepare the endpoint and walkable_or_msgs at {commit}."));
+                steps.Add(new("Build the WalkableOR receiver", "Build the endpoint and generate the ROS interfaces with colcon and CMake."));
+                steps.Add(new("Verify the WalkableOR receiver", "Check the endpoint, PointCloud2, and generated message type support."));
                 if (options.WalkableOrProject is { } project)
                     steps.Add(new("Copy the WalkableOR configuration",
                         $"Source: {ReceiverLayout.ConfigPath(project)}\nDestination: {ReceiverLayout.ConfigPath(options.Destination)}"));

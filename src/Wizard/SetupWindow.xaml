@@ -59,6 +59,20 @@
                         </StackPanel>
                         <RadioButton x:Name="DeferReceiverConfig" GroupName="ReceiverConfigSource"
                                      Content="I don’t have the project locally. I’ll supply the file later."/>
+                        <TextBlock Text="WalkableOR message definitions" FontWeight="SemiBold" Margin="0,10,0,5"/>
+                        <RadioButton x:Name="UseDefaultMessageCommit" GroupName="ReceiverMessageCommit" Margin="0,0,0,6">
+                            <TextBlock x:Name="DefaultMessageCommitLabel" TextWrapping="Wrap"/>
+                        </RadioButton>
+                        <RadioButton x:Name="UseCustomMessageCommit" GroupName="ReceiverMessageCommit"
+                                     Content="Use a different commit from main"/>
+                        <StackPanel Margin="20,6,0,0"
+                                    Visibility="{Binding IsChecked, ElementName=UseCustomMessageCommit, Converter={StaticResource BoolToVisibility}}">
+                            <TextBlock Text="We strongly recommend keeping the default. Enter another commit only if you were asked to use it."
+                                       TextWrapping="Wrap" Foreground="#785000"/>
+                            <Label Target="{Binding ElementName=MessageCommit}" Padding="0" Margin="0,5,0,0"
+                                   Content="Full 40-character commit SHA"/>
+                            <TextBox x:Name="MessageCommit" Padding="7,5" Margin="0,4,0,0"/>
+                        </StackPanel>
                     </StackPanel>
                     <CheckBox x:Name="Development" Content="C++ development tools"/>
                     <CheckBox x:Name="Visualization" Content="Qt visualization tools"/>

@@ -11,6 +11,11 @@ $projectRoot = $PSScriptRoot
 if (@($BuildOffline, $PreviewOnly, $FrameworkDependent).Where({ $_ }).Count -gt 1) {
     throw 'Choose only one of -BuildOffline, -PreviewOnly, or -FrameworkDependent.'
 }
+$config = Get-Content -Raw -LiteralPath (Join-Path $projectRoot 'config/config.json') | ConvertFrom-Json
+$messageCommit = $config.walkable_or_msgs_commit
+if ($messageCommit -isnot [string] -or $messageCommit.Trim() -notmatch '^[0-9a-f]{40}$') {
+    throw 'Set walkable_or_msgs_commit in config/config.json to a full 40-character commit SHA.'
+}
 
 $env:DOTNET_CLI_HOME = Join-Path $projectRoot 'build/dotnet-home'
 $env:NUGET_PACKAGES = Join-Path $projectRoot 'build/nuget'

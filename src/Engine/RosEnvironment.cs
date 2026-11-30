@@ -45,6 +45,45 @@ internal sealed partial class RosEnvironment
 
     public Payload[] Select(Options options) => SelectPackages(options).Select(package => package.Asset).ToArray();
 
+    public static void RelocateCMakeDependencies(string rosRoot, string workspace)
+    {
+        // The Windows release's exports capture absolute dependency paths from its build machine.
+        var relativeWorkspace = Path.GetRelativePath(rosRoot, workspace).Replace('\\', '/');
+        var importPrefix = "${_IMPORT_PREFIX}/" + relativeWorkspace + "/";
+        var search = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };
+        foreach (var directory in new[] { Path.Combine(rosRoot, "share"), Path.Combine(rosRoot, "cmake") })
+        {
+            if (!Directory.Exists(directory)) continue;
+            if (File.GetAttributes(directory).HasFlag(FileAttributes.ReparsePoint))
+                throw new IOException($"The ROS CMake packages cannot use the link at {directory}.");
+
+            foreach (var export in Directory.EnumerateFiles(directory, "*Export.cmake", search))
+                UpdateCMakeDependencyPaths(export, importPrefix);
+        }
+
+        var urdfdomConfig = Path.Combine(rosRoot, "cmake", "urdfdom-config.cmake");
+        if (File.Exists(urdfdomConfig) && !File.GetAttributes(urdfdomConfig).HasFlag(FileAttributes.ReparsePoint))
+            UpdateCMakeDependencyPaths(urdfdomConfig, "${CMAKE_CURRENT_LIST_DIR}/../" + relativeWorkspace + "/");
+    }
+
+    private static void UpdateCMakeDependencyPaths(string file, string dependencyPrefix)
+    {
+        var original = File.ReadAllText(file);
+        var updated = original
+            .Replace("C:/pixi_ws/.pixi/envs/default/", dependencyPrefix, StringComparison.Ordinal)
+            .Replace(@"C:\\pixi_ws\\.pixi\\envs\\default\\lib\\site-packages\\numpy\\core\\include",
+                dependencyPrefix + "Lib/site-packages/numpy/core/include", StringComparison.Ordinal);
+        if (updated == original) return;
+
+        var temporary = file + $".{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(temporary, updated);
+            File.Move(temporary, file, overwrite: true);
+        }
+        finally { File.Delete(temporary); }
+    }
+
     public string LocalLock(Options options, string mirror)
     {
         var urls = SelectPackages(options).Select(package => package.Line).ToHashSet();
@@ -68,7 +107,7 @@ internal sealed partial class RosEnvironment
         if (options.Development)
             roots = roots.Concat(Development.Split(' ')).Concat(_packages.Keys.Where(name => name.StartsWith("colcon-")));
         else if (options.WalkableOrReceiver)
-            roots = roots.Concat(["colcon-ros", "colcon-package-selection"]);
+            roots = roots.Concat(["cmake", "colcon-cmake", "colcon-ros", "colcon-package-selection"]);
         if (options.Visualization || options.Graphviz)
             roots = roots.Concat(["qt", "pyqt", "assimp", "bullet"]);
         if (options.Graphviz)

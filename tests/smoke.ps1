@@ -11,6 +11,8 @@ $receiverRoot = Join-Path $location 'pointcloud_receiver'
 $receiverLauncher = Join-Path $receiverRoot 'start-receiver.cmd'
 $receiverConfig = Join-Path $receiverRoot 'configs\walkableOR.yaml'
 $receiverRev = '91be0b80cc6c114f48304f4d42491ac3507a5a18'
+$messagesConfig = if ($Offline) { 'C:\setup\offline.json' } else { 'C:\test-config.json' }
+$messagesRev = (Get-Content -Raw -LiteralPath $messagesConfig | ConvertFrom-Json).walkable_or_msgs_commit.Trim().ToLowerInvariant()
 $cli = 'C:\setup\Ros2HumbleCli.exe'
 $shared = @('--container', '--destination', $location)
 if ($Offline) { $shared += '--offline' }
@@ -154,8 +156,9 @@ function Test-ReceiverHandshake {
 }
 
 $plan = (Invoke-Installer (@('--print-plan') + $shared)) -join "`n"
-if ($plan -notmatch 'Build the WalkableOR receiver' -or $plan -match 'Install Visual Studio 2019') {
-    throw 'The default receiver plan should build the overlay without Visual Studio.'
+if ($plan -notmatch 'Build the WalkableOR receiver' -or !$plan.Contains($messagesRev) -or
+    $plan -notmatch 'Visual Studio 2019') {
+    throw 'The default receiver plan should include the configured message commit and its compiler.'
 }
 $optOut = (Invoke-Installer (@('--print-plan', '--no-walkableor-receiver') + $shared)) -join "`n"
 if ($optOut -match 'WalkableOR') { throw 'The opt-out plan should omit the receiver.' }
@@ -163,6 +166,7 @@ if (Test-Path -LiteralPath $location) { throw 'Plan preview created the destinat
 if ($Offline) {
     Test-RejectedOfflinePayload 'pixi-x86_64-pc-windows-msvc.exe'
     Test-RejectedOfflinePayload "walkableor-endpoint-$receiverRev.zip"
+    Test-RejectedOfflinePayload "walkable_or_msgs-$messagesRev.zip"
 }
 
 foreach ($implementation in 'cyclone', 'fast') {
@@ -179,8 +183,14 @@ foreach ($implementation in 'cyclone', 'fast') {
     if ($implementation -eq 'fast') { Assert-Shortcut 'DesktopDirectory' }
     Assert-Shortcut 'Programs'
     Assert-Shortcut 'DesktopDirectory' 'Start Point Cloud Receiver' $receiverLauncher
-    if ((Get-Content -Raw -LiteralPath (Join-Path $receiverRoot '.walkableor-revision')) -ne $receiverRev) {
-        throw 'The receiver did not record the expected source revision.'
+    $revisions = Get-Content -LiteralPath (Join-Path $receiverRoot '.walkableor-revision')
+    if ($revisions -notcontains "ros_tcp_endpoint=$receiverRev" -or $revisions -notcontains "walkable_or_msgs=$messagesRev") {
+        throw 'The receiver did not record both expected source revisions.'
+    }
+    foreach ($relative in 'src\walkable_or_msgs\package.xml', 'install\share\ament_index\resource_index\rosidl_interfaces\walkable_or_msgs') {
+        if (!(Test-Path -LiteralPath (Join-Path $receiverRoot $relative) -PathType Leaf)) {
+            throw "The receiver workspace is missing $relative."
+        }
     }
     if ($implementation -eq 'cyclone') {
         if (Get-ChildItem -LiteralPath $receiverRoot -Recurse -Filter 'walkableOR.yaml') {
@@ -275,7 +285,11 @@ int main(int argc, char **argv) {
 '@ | Set-Content -LiteralPath (Join-Path $source 'main.cpp') -Encoding Ascii
     Push-Location -LiteralPath $workspace
     try {
-        $command = "call `"$launcher`" && colcon build --merge-install --cmake-args -DCMAKE_BUILD_TYPE=Release"
+        $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+        $visualStudio = & $vswhere -latest -products '*' -version '[16.0,17.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 Microsoft.VisualStudio.Component.Windows10SDK.19041 -property installationPath
+        if ($LASTEXITCODE -ne 0 -or !$visualStudio) { throw 'The Visual Studio 2019 C++ toolchain was not found.' }
+        $compilerSetup = Join-Path $visualStudio 'VC\Auxiliary\Build\vcvars64.bat'
+        $command = "call `"$compilerSetup`" && call `"$launcher`" && colcon build --merge-install --cmake-args -DCMAKE_BUILD_TYPE=Release"
         & $env:ComSpec /d /v:off /c $command
         if ($LASTEXITCODE -ne 0) { throw 'The C++ test workspace did not build.' }
         $command = "call `"$launcher`" && dot -V && python -c `"import cv2; from PyQt5 import QtWidgets; print(cv2.__version__)`""

@@ -16,7 +16,7 @@ public partial class SetupWindow : Window
     private bool _abort;
     private int _index;
 
-    public SetupWindow(Func<Options, IInstallation> plan, bool preview = false)
+    public SetupWindow(Func<Options, IInstallation> plan, bool preview = false, bool offline = false)
     {
         InitializeComponent();
         _plan = plan;
@@ -26,6 +26,10 @@ public partial class SetupWindow : Window
         StartMenu.IsChecked = defaults.StartMenu;
         Transparency.IsChecked = defaults.Transparency;
         WalkableOrReceiver.IsChecked = defaults.WalkableOrReceiver;
+        UseDefaultMessageCommit.IsChecked = true;
+        DefaultMessageCommitLabel.Text = offline ? "Use the commit bundled with this installer"
+            : $"Use the default commit ({SetupConfiguration.DefaultMessageCommit})";
+        UseCustomMessageCommit.Visibility = offline ? Visibility.Collapsed : Visibility.Visible;
         if (preview)
         {
             Title = "ROS 2 Humble Setup Preview";
@@ -68,11 +72,13 @@ public partial class SetupWindow : Window
             else if (includeReceiver && DeferReceiverConfig.IsChecked != true)
                 throw new ArgumentException("Choose a local WalkableOR project or choose to supply the configuration later.");
 
+            var messageCommit = includeReceiver && UseCustomMessageCommit.IsChecked == true
+                ? SetupConfiguration.NormalizeMessageCommit(MessageCommit.Text) : null;
             var options = new Options(Destination.Text.Trim(), Dds.SelectedIndex == 0 ? Middleware.Cyclone : Middleware.Fast,
                 Development.IsChecked == true, Visualization.IsChecked == true, Graphviz.IsChecked == true,
                 OpenCv.IsChecked == true, StartMenu.IsChecked == true, Desktop.IsChecked == true,
                 Transparency.IsChecked == true, includeReceiver, project,
-                project is not null && ReplaceWalkableOrConfig.IsChecked == true);
+                project is not null && ReplaceWalkableOrConfig.IsChecked == true, messageCommit);
             var installation = _plan(options);
             _installation = installation;
             _transparency = options.Transparency;
