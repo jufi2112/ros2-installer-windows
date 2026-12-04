@@ -13,7 +13,9 @@ internal sealed record OfflineManifest(
     [property: JsonPropertyName("ros_tcp_endpoint_commit")] string? EndpointCommit,
     [property: JsonPropertyName("ros_tcp_endpoint_sha256")] string? EndpointSha256,
     [property: JsonPropertyName("walkable_or_msgs_commit")] string? MessagesCommit,
-    [property: JsonPropertyName("walkable_or_msgs_sha256")] string? MessagesSha256)
+    [property: JsonPropertyName("walkable_or_msgs_sha256")] string? MessagesSha256,
+    [property: JsonPropertyName("point_cloud_interfaces_commit")] string? PointCloudInterfacesCommit,
+    [property: JsonPropertyName("point_cloud_interfaces_sha256")] string? PointCloudInterfacesSha256)
 {
     public const string FileName = "offline.json";
 
@@ -90,12 +92,17 @@ internal static class RosSourceArchive
         DefaultRequestHeaders = { { "User-Agent", "ROS2-Humble-Setup/1.0" } }
     };
 
-    public static void Validate(ZipArchive archive, string prefix, string packageName, string buildFile, string buildType)
+    public static void Validate(ZipArchive archive, string prefix, string packageName, string buildFile, string buildType) =>
+        Validate(archive.Entries, prefix, packageName, buildFile, buildType);
+
+    public static void Validate(IEnumerable<ZipArchiveEntry> entries, string prefix, string packageName, string buildFile, string buildType)
     {
         var invalidCharacters = Path.GetInvalidFileNameChars();
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         long total = 0;
-        foreach (var entry in archive.Entries)
+        ZipArchiveEntry? package = null;
+        var hasBuildFile = false;
+        foreach (var entry in entries)
         {
             if (entry.FullName == prefix) continue;
             if (!entry.FullName.StartsWith(prefix, StringComparison.Ordinal))
@@ -109,10 +116,11 @@ internal static class RosSourceArchive
             if (entry.Length > MaxExtractedBytes - total)
                 throw new InvalidDataException($"The {packageName} archive is too large.");
             total += entry.Length;
+            if (entry.FullName == prefix + "package.xml") package = entry;
+            if (entry.FullName == prefix + buildFile) hasBuildFile = true;
         }
 
-        var package = archive.GetEntry(prefix + "package.xml");
-        if (package is null || archive.GetEntry(prefix + buildFile) is null)
+        if (package is null || !hasBuildFile)
             throw new InvalidDataException($"The archive does not contain the ROS 2 package {packageName}.");
         using var manifest = package.Open();
         ValidatePackage(manifest, packageName, buildType);

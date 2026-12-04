@@ -6,6 +6,7 @@ public static class SetupConfiguration
 {
     public static string DefaultEndpointCommit { get; } = ReadCommit("ros_tcp_endpoint_commit");
     public static string DefaultMessageCommit { get; } = ReadCommit("walkable_or_msgs_commit");
+    public static string PointCloudInterfacesCommit { get; } = ReadCommit("point_cloud_interfaces_commit");
 
     public static string NormalizeCommit(string commit)
     {

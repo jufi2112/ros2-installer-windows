@@ -12,11 +12,20 @@ if (@($BuildOffline, $PreviewOnly, $FrameworkDependent).Where({ $_ }).Count -gt 
     throw 'Choose only one of -BuildOffline, -PreviewOnly, or -FrameworkDependent.'
 }
 $config = Get-Content -Raw -LiteralPath (Join-Path $projectRoot 'config/config.json') | ConvertFrom-Json
-foreach ($key in 'ros_tcp_endpoint_commit', 'walkable_or_msgs_commit') {
+foreach ($key in 'ros_tcp_endpoint_commit', 'walkable_or_msgs_commit', 'point_cloud_interfaces_commit') {
     $commit = $config.$key
     if ($commit -isnot [string] -or $commit.Trim() -notmatch '^[0-9a-f]{40}$') {
         throw "Set $key in config/config.json to a full 40-character commit SHA."
     }
+}
+$interfaceRevision = $config.point_cloud_interfaces_commit.Trim().ToLowerInvariant()
+$payloads = Get-Content -Raw -LiteralPath (Join-Path $projectRoot 'packaging/payloads.json') | ConvertFrom-Json
+$interfaceArchive = @($payloads | Where-Object { $_.Group -eq 'point_cloud_interfaces' })
+if ($interfaceArchive.Count -ne 1 -or
+    $interfaceArchive[0].File -cne "point_cloud_transport_plugins-$interfaceRevision.zip" -or
+    $interfaceArchive[0].Url -cne "https://codeload.github.com/ros-perception/point_cloud_transport_plugins/zip/$interfaceRevision" -or
+    $interfaceArchive[0].Sha256 -notmatch '^[0-9a-f]{64}$') {
+    throw 'Update the point_cloud_interfaces archive URL, filename, and SHA-256 in packaging/payloads.json to match config/config.json.'
 }
 
 $env:DOTNET_CLI_HOME = Join-Path $projectRoot 'build/dotnet-home'

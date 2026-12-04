@@ -19,7 +19,7 @@ public static class OfflinePackaging
 
         var payload = Path.Combine(root, "payload");
         Directory.CreateDirectory(payload);
-        foreach (var asset in Payloads.All.Where(asset => asset.Group is not ("vs" or "receiver")))
+        foreach (var asset in Payloads.All.Where(asset => asset.Group is not ("vs" or "receiver" or PointCloudInterfaces.PackageName)))
             await WindowsOperations.DownloadAsync(asset, Path.Combine(payload, asset.File));
 
         var endpointCommit = SetupConfiguration.DefaultEndpointCommit;
@@ -32,6 +32,12 @@ public static class OfflinePackaging
         Console.WriteLine($"Preparing walkable_or_msgs at {messagesCommit}.");
         var messagesPath = Path.Combine(payload, WalkableOrMessages.ArchiveName(messagesCommit));
         var messagesHash = await WalkableOrMessages.DownloadAsync(messagesCommit, messagesPath);
+
+        var interfaces = PointCloudInterfaces.Asset;
+        Console.WriteLine($"Preparing point_cloud_interfaces at {PointCloudInterfaces.Commit}.");
+        var interfacesPath = Path.Combine(payload, interfaces.File);
+        await WindowsOperations.DownloadAsync(interfaces, interfacesPath);
+        await PointCloudInterfaces.VerifyAsync(interfacesPath);
 
         var ros = Payloads.All.Single(asset => asset.Group == "ros");
         var environment = RosEnvironment.FromArchive(Path.Combine(payload, ros.File));
@@ -65,7 +71,8 @@ public static class OfflinePackaging
             lines.Add($"{digest}  {Path.GetRelativePath(layout, file)}");
         }
         await File.WriteAllLinesAsync(Path.Combine(layout, "layout.sha256"), lines);
-        var manifest = new OfflineManifest("release-humble-20260220", endpointCommit, endpointHash, messagesCommit, messagesHash);
+        var manifest = new OfflineManifest("release-humble-20260220", endpointCommit, endpointHash, messagesCommit, messagesHash,
+            PointCloudInterfaces.Commit, interfaces.Sha256);
         await File.WriteAllTextAsync(Path.Combine(root, OfflineManifest.FileName), JsonSerializer.Serialize(manifest));
     }
 }

@@ -1,4 +1,5 @@
 {
-  "ros_tcp_endpoint_commit": "444970be688c4194aa4e0dadd8b73b9c23b5b22d",
-  "walkable_or_msgs_commit": "c1d885d6d16ccbe0b4985f30f741ac4b3d6721e2"
+  "ros_tcp_endpoint_commit": "756c5e0268a60c8ad4cccceaf1269e6c167b3844",
+  "walkable_or_msgs_commit": "c1d885d6d16ccbe0b4985f30f741ac4b3d6721e2",
+  "point_cloud_interfaces_commit": "fc22cd11ef58eee533e1a9949fc5fe436da862bf"
 }

@@ -26,8 +26,14 @@
   },
   {
     "Group": "receiver",
-    "File": "ROS-TCP-Endpoint-444970be688c4194aa4e0dadd8b73b9c23b5b22d.zip",
-    "Url": "https://codeload.github.com/jufi2112/ROS-TCP-Endpoint/zip/444970be688c4194aa4e0dadd8b73b9c23b5b22d",
-    "Sha256": "112e2380ade4a45f4c35b7e5ff0c426c5fa73f089ce8d7ef36f58f5c916a1921"
+    "File": "ROS-TCP-Endpoint-756c5e0268a60c8ad4cccceaf1269e6c167b3844.zip",
+    "Url": "https://codeload.github.com/jufi2112/ROS-TCP-Endpoint/zip/756c5e0268a60c8ad4cccceaf1269e6c167b3844",
+    "Sha256": "1e084f85284ad1a9f5a3752143712aa25a001a723b0db67e2093e9417a9c734c"
+  },
+  {
+    "Group": "point_cloud_interfaces",
+    "File": "point_cloud_transport_plugins-fc22cd11ef58eee533e1a9949fc5fe436da862bf.zip",
+    "Url": "https://codeload.github.com/ros-perception/point_cloud_transport_plugins/zip/fc22cd11ef58eee533e1a9949fc5fe436da862bf",
+    "Sha256": "779a9ac340582085c42e707e3ceeecfd7871463e1f895ec7e7a333a4e3b5e475"
   }
 ]

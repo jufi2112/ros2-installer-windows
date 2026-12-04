@@ -60,9 +60,10 @@ internal static class Program
                 var commit = options.WalkableOrMessagesCommit ?? SetupConfiguration.DefaultMessageCommit;
                 var endpoint = options.WalkableOrEndpointCommit ?? SetupConfiguration.DefaultEndpointCommit;
                 steps.Add(new("Prepare WalkableOR endpoint sources",
-                    $"Prepare ROS TCP Endpoint at {endpoint} and walkable_or_msgs at {commit}."));
+                    $"Prepare ROS TCP Endpoint at {endpoint}, walkable_or_msgs at {commit}, " +
+                    $"and point_cloud_interfaces at {SetupConfiguration.PointCloudInterfacesCommit}."));
                 steps.Add(new("Build the WalkableOR receiver", "Build the endpoint and generate the ROS interfaces with colcon and CMake."));
-                steps.Add(new("Verify the WalkableOR receiver", "Check the endpoint, PointCloud2, and generated message type support."));
+                steps.Add(new("Verify the WalkableOR receiver", "Check the endpoint and generated type support for walkable_or_msgs and CompressedPointCloud2."));
                 if (options.WalkableOrProject is { } project)
                     steps.Add(new("Copy the WalkableOR configuration",
                         $"Source: {ReceiverLayout.ConfigPath(project)}\nDestination: {ReceiverLayout.ConfigPath(options.Destination)}"));

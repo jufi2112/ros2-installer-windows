@@ -111,6 +111,10 @@ Invoke-Scenario {
     if (!$details.Contains($config.ros_tcp_endpoint_commit.Trim().ToLowerInvariant())) {
         throw 'The review should show the configured default endpoint commit.'
     }
+    if (!$details.Contains($config.point_cloud_interfaces_commit.Trim().ToLowerInvariant()) -or
+        $details -notmatch 'CompressedPointCloud2') {
+        throw 'The review should show the pinned interface revision and the compressed message check.'
+    }
     if ($details -notmatch '(?s)Verify ROS 2 command prompt.*Prepare WalkableOR endpoint source.*Build the WalkableOR receiver.*Verify the WalkableOR receiver.*Create Start Point Cloud Receiver shortcut') {
         throw 'The WalkableOR build and shortcut should follow ROS verification.'
     }

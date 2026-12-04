@@ -55,6 +55,7 @@ public sealed class Installation : IInstallation, IDisposable
         var rebuildReceiver = receiver is not null && !receiver.HasVerifiedBuild();
         var receiverSource = endpointCommit is null ? null : Path.Combine(_payload, ReceiverSources.ArchiveName(endpointCommit));
         var messagesSource = messagesCommit is null ? null : Path.Combine(_payload, WalkableOrMessages.ArchiveName(messagesCommit));
+        var interfacesSource = receiver is null ? null : AssetPath(PointCloudInterfaces.Asset);
 
         var ros = Get("ros");
         var pixi = Get("pixi");
@@ -81,6 +82,11 @@ public sealed class Installation : IInstallation, IDisposable
                 RequireFile(Path.Combine(_payload, "vs-layout", "layout.sha256"));
             if (receiverSource is not null) RequireFile(receiverSource);
             if (messagesSource is not null) RequireFile(messagesSource);
+            if (interfacesSource is not null &&
+                (bundle!.PointCloudInterfacesCommit != PointCloudInterfaces.Commit ||
+                 !string.Equals(bundle.PointCloudInterfacesSha256, PointCloudInterfaces.Asset.Sha256, StringComparison.OrdinalIgnoreCase) ||
+                 !File.Exists(interfacesSource)))
+                throw new InvalidDataException("This offline bundle is missing the pinned point_cloud_interfaces payload or its metadata. Rebuild the offline installer or clear the receiver option.");
             Add("Verify offline payloads", $"Check the selected package files against SHA-256 checksums in {_payload}.",
                 async () =>
                 {
@@ -89,6 +95,14 @@ public sealed class Installation : IInstallation, IDisposable
                         await ReceiverSources.VerifyOfflineAsync(receiverSource, endpointCommit!, bundle!.EndpointSha256!);
                     if (messagesSource is not null)
                         await WalkableOrMessages.VerifyOfflineAsync(messagesSource, messagesCommit!, bundle!.MessagesSha256!);
+                    if (interfacesSource is not null)
+                    {
+                        try { await PointCloudInterfaces.VerifyAsync(interfacesSource); }
+                        catch (InvalidDataException ex)
+                        {
+                            throw new InvalidDataException($"The offline point_cloud_interfaces payload is invalid. Rebuild the offline installer or clear the receiver option. {ex.Message}", ex);
+                        }
+                    }
                     if (environmentNeeded)
                     {
                         _environment = RosEnvironment.FromArchive(AssetPath(ros));
@@ -101,10 +115,16 @@ public sealed class Installation : IInstallation, IDisposable
         else
         {
             if (rebuildReceiver)
+            {
                 Add("Download WalkableOR message definitions",
                     $"Check that commit {messagesCommit} is in the walkable_or_msgs main branch history.\n" +
                     $"Download and validate {WalkableOrMessages.ArchiveUrl(messagesCommit!)}.",
                     progress => WalkableOrMessages.DownloadAsync(messagesCommit!, messagesSource!, progress));
+                var asset = PointCloudInterfaces.Asset;
+                Add("Download compressed point cloud interfaces",
+                    $"Download point_cloud_interfaces at {PointCloudInterfaces.Commit} from {asset.Url}.\nVerify SHA-256 and save to {interfacesSource}.",
+                    progress => WindowsOperations.DownloadAsync(asset, interfacesSource!, progress));
+            }
             foreach (var asset in needed)
             {
                 Add($"Download {asset.File}", $"Download from {asset.Url}\nVerify SHA-256 and save to {_scratch}.",
@@ -179,7 +199,7 @@ public sealed class Installation : IInstallation, IDisposable
         Add("Verify the ROS command prompt",
             $"Load {Launcher}, run ros2 --help, and initialize a Python node with {options.Rmw}.",
             VerifyRosAsync);
-        if (receiver is not null) AddReceiverSteps(receiver, receiverSource!, messagesSource!, rebuildReceiver);
+        if (receiver is not null) AddReceiverSteps(receiver, receiverSource!, messagesSource!, interfacesSource!, rebuildReceiver);
     }
 
     private string ResolveSourceCommit(string package, string? requested, string defaultCommit,
@@ -409,11 +429,11 @@ public sealed class Installation : IInstallation, IDisposable
         });
     }
 
-    private void AddReceiverSteps(ReceiverWorkspace receiver, string source, string messagesSource, bool rebuild)
+    private void AddReceiverSteps(ReceiverWorkspace receiver, string source, string messagesSource, string interfacesSource, bool rebuild)
     {
         if (!rebuild)
         {
-            _reused.Add($"WalkableOR endpoint build at revision {receiver.EndpointCommit} with walkable_or_msgs at {receiver.MessagesCommit}");
+            _reused.Add($"WalkableOR endpoint build at revision {receiver.EndpointCommit} with walkable_or_msgs at {receiver.MessagesCommit} and point_cloud_interfaces at {PointCloudInterfaces.Commit}");
         }
         else
         {
@@ -421,22 +441,23 @@ public sealed class Installation : IInstallation, IDisposable
             Add("Prepare WalkableOR endpoint sources",
                 $"Verify endpoint revision {receiver.EndpointCommit} from {input}.\n" +
                 $"Stage walkable_or_msgs commit {receiver.MessagesCommit} from {messagesSource}.\n" +
+                $"Stage point_cloud_interfaces commit {PointCloudInterfaces.Commit} from {interfacesSource}.\n" +
                 $"Prepare the workspace and its config folder at {Path.GetDirectoryName(receiver.ConfigPath)}. " +
                 "When switching revisions, preserve old sources and build outputs in .walkableor-backups.",
                 async progress =>
                 {
                     if (!_offline) await ReceiverSources.PrepareAsync(receiver.EndpointCommit, _scratch, source, progress);
                     progress?.Report(new StepProgress(null, "Preparing the workspace…"));
-                    await Task.Run(() => receiver.PrepareSources(source, messagesSource));
+                    await Task.Run(() => receiver.PrepareSources(source, messagesSource, interfacesSource));
                 });
             Add("Build the WalkableOR receiver",
-                $"Build ros_tcp_endpoint and walkable_or_msgs with colcon in {Path.GetDirectoryName(receiver.Launcher)}. " +
+                $"Build ros_tcp_endpoint, walkable_or_msgs, and point_cloud_interfaces with colcon in {Path.GetDirectoryName(receiver.Launcher)}. " +
                 "Load the Visual Studio 2019 x64 developer environment and generate the ROS interfaces with CMake.",
                 receiver.BuildAsync);
         }
 
         Add("Verify the WalkableOR receiver",
-            "Load the overlay and check the endpoint, PyYAML, PointCloud2, and generated walkable_or_msgs Python type support.",
+            "Load the overlay and check the endpoint, PyYAML, PointCloud2, and generated type support for walkable_or_msgs and CompressedPointCloud2.",
             receiver.VerifyAsync);
         if (_options.WalkableOrProject is { } project)
         {

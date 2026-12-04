@@ -14,6 +14,7 @@ $configPath = if ($Offline) { 'C:\setup\offline.json' } else { 'C:\test-config.j
 $sourceConfig = Get-Content -Raw -LiteralPath $configPath | ConvertFrom-Json
 $receiverRev = $sourceConfig.ros_tcp_endpoint_commit.Trim().ToLowerInvariant()
 $messagesRev = $sourceConfig.walkable_or_msgs_commit.Trim().ToLowerInvariant()
+$interfacesRev = $sourceConfig.point_cloud_interfaces_commit.Trim().ToLowerInvariant()
 $cli = 'C:\setup\Ros2HumbleCli.exe'
 $shared = @('--container', '--destination', $location)
 if ($Offline) { $shared += '--offline' }
@@ -158,16 +159,34 @@ function Test-ReceiverHandshake {
 
 $plan = (Invoke-Installer (@('--print-plan') + $shared)) -join "`n"
 if ($plan -notmatch 'Build the WalkableOR receiver' -or !$plan.Contains($messagesRev) -or !$plan.Contains($receiverRev) -or
-    $plan -notmatch 'Visual Studio 2019') {
-    throw 'The default receiver plan should include the configured message commit and its compiler.'
+    !$plan.Contains($interfacesRev) -or $plan -notmatch 'Visual Studio 2019') {
+    throw 'The default receiver plan should include all three source revisions and its compiler.'
 }
 $optOut = (Invoke-Installer (@('--print-plan', '--no-walkableor-receiver') + $shared)) -join "`n"
-if ($optOut -match 'WalkableOR') { throw 'The opt-out plan should omit the receiver.' }
+if ($optOut -match 'WalkableOR|point_cloud_interfaces') { throw 'The opt-out plan should omit the receiver.' }
 if (Test-Path -LiteralPath $location) { throw 'Plan preview created the destination.' }
 if ($Offline) {
     Test-RejectedOfflinePayload 'pixi-x86_64-pc-windows-msvc.exe'
     Test-RejectedOfflinePayload "walkableor-endpoint-$receiverRev.zip"
     Test-RejectedOfflinePayload "walkable_or_msgs-$messagesRev.zip"
+    Test-RejectedOfflinePayload "point_cloud_transport_plugins-$interfacesRev.zip"
+    $manifestPath = 'C:\setup\offline.json'
+    $manifestText = Get-Content -Raw -LiteralPath $manifestPath
+    try {
+        $olderManifest = $manifestText | ConvertFrom-Json
+        $olderManifest.PSObject.Properties.Remove('point_cloud_interfaces_commit')
+        $olderManifest.PSObject.Properties.Remove('point_cloud_interfaces_sha256')
+        $olderManifest | ConvertTo-Json | Set-Content -LiteralPath $manifestPath -Encoding Ascii
+        $null = Invoke-Installer (@('--print-plan', '--no-walkableor-receiver') + $shared)
+        $ErrorActionPreference = 'Continue'
+        $failure = & $cli --headless --accept-plan @shared 2>&1 | Out-String
+        $code = $LASTEXITCODE
+        $ErrorActionPreference = 'Stop'
+        if ($code -eq 0 -or $failure -notlike '*Rebuild the offline installer*' -or (Test-Path -LiteralPath $location)) {
+            throw "Expected setup to reject an older receiver bundle before installation. Got $failure"
+        }
+    }
+    finally { Set-Content -LiteralPath $manifestPath -Value $manifestText -Encoding Ascii }
 }
 
 foreach ($implementation in 'cyclone', 'fast') {
@@ -185,10 +204,13 @@ foreach ($implementation in 'cyclone', 'fast') {
     Assert-Shortcut 'Programs'
     Assert-Shortcut 'DesktopDirectory' 'Start Point Cloud Receiver' $receiverLauncher
     $revisions = Get-Content -LiteralPath (Join-Path $receiverRoot '.walkableor-revision')
-    if ($revisions -notcontains "ros_tcp_endpoint=$receiverRev" -or $revisions -notcontains "walkable_or_msgs=$messagesRev") {
-        throw 'The receiver did not record both expected source revisions.'
+    if ($revisions -notcontains "ros_tcp_endpoint=$receiverRev" -or $revisions -notcontains "walkable_or_msgs=$messagesRev" -or
+        $revisions -notcontains "point_cloud_interfaces=$interfacesRev") {
+        throw 'The receiver did not record all three expected source revisions.'
     }
-    foreach ($relative in 'src\walkable_or_msgs\package.xml', 'install\share\ament_index\resource_index\rosidl_interfaces\walkable_or_msgs') {
+    foreach ($relative in 'src\walkable_or_msgs\package.xml', 'install\share\ament_index\resource_index\rosidl_interfaces\walkable_or_msgs',
+        'src\point_cloud_interfaces\msg\CompressedPointCloud2.msg', 'src\point_cloud_interfaces\LICENSE',
+        'install\share\ament_index\resource_index\rosidl_interfaces\point_cloud_interfaces') {
         if (!(Test-Path -LiteralPath (Join-Path $receiverRoot $relative) -PathType Leaf)) {
             throw "The receiver workspace is missing $relative."
         }
@@ -227,6 +249,36 @@ foreach ($implementation in 'cyclone', 'fast') {
     Test-RosMessaging $implementation
     Test-ReceiverHandshake $expected
 }
+
+# Model the workspace left by the two-package installer.
+$revisionPath = Join-Path $receiverRoot '.walkableor-revision'
+[IO.File]::WriteAllText($revisionPath, "ros_tcp_endpoint=$receiverRev`nwalkable_or_msgs=$messagesRev")
+Move-Item -LiteralPath (Join-Path $receiverRoot 'src\point_cloud_interfaces') -Destination 'C:\smoke-interfaces-source'
+Remove-Item -LiteralPath (Join-Path $receiverRoot 'install\share\ament_index\resource_index\rosidl_interfaces\point_cloud_interfaces')
+$result = (Invoke-Installer (@('--headless', '--accept-plan') + $shared)) -join "`n"
+$backup = Get-ChildItem -LiteralPath (Join-Path $receiverRoot '.walkableor-backups') -Directory | Select-Object -First 1
+if ($result -notmatch 'Build the WalkableOR receiver' -or !$backup -or
+    !(Test-Path -LiteralPath (Join-Path $backup.FullName 'install\local_setup.bat')) -or
+    !(Test-Path -LiteralPath (Join-Path $backup.FullName 'ROS-TCP-Endpoint\package.xml')) -or
+    !(Test-Path -LiteralPath (Join-Path $backup.FullName 'walkable_or_msgs\package.xml')) -or
+    (Get-Content -LiteralPath $revisionPath) -notcontains "point_cloud_interfaces=$interfacesRev" -or
+    (Get-FileHash -LiteralPath $receiverConfig).Hash -ne $configHash) {
+    throw 'Upgrading a two-package workspace should rebuild, back up the old workspace, and keep the configuration.'
+}
+$overlaySetup = Join-Path $receiverRoot 'install\local_setup.bat'
+$start = [Diagnostics.ProcessStartInfo]::new($env:ComSpec)
+$start.Arguments = "/d /v:off /s /c `"call `"$launcher`" && call `"$overlaySetup`" && ros2 interface show point_cloud_interfaces/msg/CompressedPointCloud2`""
+$start.UseShellExecute = $false
+$start.RedirectStandardOutput = $true
+$process = [Diagnostics.Process]::Start($start)
+try {
+    $definition = $process.StandardOutput.ReadToEnd()
+    $process.WaitForExit()
+    if ($process.ExitCode -ne 0 -or !($definition | Select-String -Quiet 'uint8\[\] compressed_data')) {
+        throw "The installed ROS CLI could not show the compressed point cloud definition. Got $definition"
+    }
+}
+finally { $process.Dispose() }
 
 $project = 'C:\Test Projects\walkableOR_unity'
 $projectConfig = Join-Path $project 'pointcloud_receiver\configs\walkableOR.yaml'

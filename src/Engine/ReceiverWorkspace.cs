@@ -16,9 +16,10 @@ internal sealed class ReceiverWorkspace(string rosRoot, string rosLauncher, stri
     private string OverlaySetup => Path.Combine(InstallPrefix, "local_setup.bat");
     private string SourcePath => Path.Combine(_root, "src", "ROS-TCP-Endpoint");
     private string MessageSourcePath => Path.Combine(_root, "src", WalkableOrMessages.PackageName);
+    private string InterfacesSourcePath => Path.Combine(_root, "src", PointCloudInterfaces.PackageName);
     private string Backups => Path.Combine(_root, ".walkableor-backups");
     private string RevisionPath => Path.Combine(_root, BuildMarker);
-    private string BuildRevision => $"ros_tcp_endpoint={endpointCommit}\nwalkable_or_msgs={messagesCommit}";
+    private string BuildRevision => $"ros_tcp_endpoint={endpointCommit}\nwalkable_or_msgs={messagesCommit}\npoint_cloud_interfaces={PointCloudInterfaces.Commit}";
     public string EndpointCommit => endpointCommit;
     public string MessagesCommit => messagesCommit;
     public string ConfigPath => ReceiverLayout.ConfigPath(rosRoot);
@@ -34,8 +35,9 @@ internal sealed class ReceiverWorkspace(string rosRoot, string rosLauncher, stri
             RejectLink(marker);
             if (File.ReadAllText(marker) == "1")
             {
-                foreach (var path in new[] { Path.Combine(_root, "src"), SourcePath, MessageSourcePath,
-                    Path.Combine(SourcePath, SourceMarker), Path.Combine(MessageSourcePath, SourceMarker), Backups,
+                foreach (var path in new[] { Path.Combine(_root, "src"), SourcePath, MessageSourcePath, InterfacesSourcePath,
+                    Path.Combine(SourcePath, SourceMarker), Path.Combine(MessageSourcePath, SourceMarker),
+                    Path.Combine(InterfacesSourcePath, SourceMarker), Backups,
                     Path.Combine(_root, "build"), InstallPrefix, Path.Combine(_root, "log"),
                     Path.Combine(_root, ".colcon"), RevisionPath, Launcher })
                     RejectLink(path);
@@ -48,13 +50,21 @@ internal sealed class ReceiverWorkspace(string rosRoot, string rosLauncher, stri
 
     public bool HasVerifiedBuild() =>
         File.Exists(RevisionPath) && File.ReadAllText(RevisionPath) == BuildRevision &&
-        SourceMatches(SourcePath, endpointCommit) &&
-        SourceMatches(MessageSourcePath, messagesCommit) &&
+        SourcesMatch() &&
         File.Exists(OverlaySetup) &&
-        File.Exists(Path.Combine(InstallPrefix, "share", "ament_index", "resource_index", "rosidl_interfaces", WalkableOrMessages.PackageName)) &&
+        HasInstalledInterfaces(WalkableOrMessages.PackageName) &&
+        HasInstalledInterfaces(PointCloudInterfaces.PackageName) &&
         File.Exists(Path.Combine(InstallPrefix, "lib", "ros_tcp_endpoint", "default_server_endpoint.exe"));
 
-    public void PrepareSources(string endpointArchive, string messagesArchive)
+    private bool SourcesMatch() =>
+        SourceMatches(SourcePath, endpointCommit) &&
+        SourceMatches(MessageSourcePath, messagesCommit) &&
+        SourceMatches(InterfacesSourcePath, PointCloudInterfaces.Commit);
+
+    private bool HasInstalledInterfaces(string package) =>
+        File.Exists(Path.Combine(InstallPrefix, "share", "ament_index", "resource_index", "rosidl_interfaces", package));
+
+    public void PrepareSources(string endpointArchive, string messagesArchive, string interfacesArchive)
     {
         ValidateWorkspace();
         Directory.CreateDirectory(_root);
@@ -68,11 +78,14 @@ internal sealed class ReceiverWorkspace(string rosRoot, string rosLauncher, stri
             var endpoint = Path.Combine(staging, "endpoint");
             ReceiverSources.Extract(endpointArchive, endpoint, endpointCommit);
             var messages = WalkableOrMessages.Extract(messagesArchive, messagesCommit, staging);
+            var interfaces = Path.Combine(staging, PointCloudInterfaces.PackageName);
+            PointCloudInterfaces.Extract(interfacesArchive, interfaces);
             File.WriteAllText(Path.Combine(endpoint, SourceMarker), endpointCommit);
             File.WriteAllText(Path.Combine(messages, SourceMarker), messagesCommit);
+            File.WriteAllText(Path.Combine(interfaces, SourceMarker), PointCloudInterfaces.Commit);
 
-            var paths = new List<string> { SourcePath, MessageSourcePath };
-            if (!SourceMatches(SourcePath, endpointCommit) || !SourceMatches(MessageSourcePath, messagesCommit))
+            var paths = new List<string> { SourcePath, MessageSourcePath, InterfacesSourcePath };
+            if (!SourcesMatch())
                 paths.InsertRange(0, [Path.Combine(_root, "build"), InstallPrefix]);
 
             File.Delete(RevisionPath);
@@ -84,6 +97,7 @@ internal sealed class ReceiverWorkspace(string rosRoot, string rosLauncher, stri
             }
             Directory.Move(endpoint, SourcePath);
             Directory.Move(messages, MessageSourcePath);
+            Directory.Move(interfaces, InterfacesSourcePath);
         }
         finally
         {
@@ -109,7 +123,7 @@ internal sealed class ReceiverWorkspace(string rosRoot, string rosLauncher, stri
 
         var python = pythonHome.Replace('\\', '/');
         var start = InRosShell($"""
-            colcon build --base-paths "src\ROS-TCP-Endpoint" "src\walkable_or_msgs" --merge-install --packages-select ros_tcp_endpoint walkable_or_msgs --cmake-force-configure --cmake-args -DCMAKE_BUILD_TYPE=Release "-DPYTHON_EXECUTABLE:FILEPATH={python}/python.exe" "-DPYTHON_LIBRARY:FILEPATH={python}/libs/python310.lib" "-DPYTHON_INCLUDE_DIR:PATH={python}/include" "-DPython3_ROOT_DIR:PATH={python}"
+            colcon build --base-paths "src\ROS-TCP-Endpoint" "src\walkable_or_msgs" "src\point_cloud_interfaces" --merge-install --packages-select ros_tcp_endpoint walkable_or_msgs point_cloud_interfaces --cmake-force-configure --cmake-args -DCMAKE_BUILD_TYPE=Release "-DPYTHON_EXECUTABLE:FILEPATH={python}/python.exe" "-DPYTHON_LIBRARY:FILEPATH={python}/libs/python310.lib" "-DPYTHON_INCLUDE_DIR:PATH={python}/include" "-DPython3_ROOT_DIR:PATH={python}"
             """, compilerSetup);
         start.Environment["COLCON_HOME"] = Path.Combine(_root, ".colcon");
         start.Environment.Remove("COLCON_DEFAULTS_FILE");
@@ -125,7 +139,7 @@ internal sealed class ReceiverWorkspace(string rosRoot, string rosLauncher, stri
         ValidateWorkspace();
         ReceiverSources.VerifyDirectory(SourcePath, endpointCommit);
         var start = InRosShell($"""
-            call "{OverlaySetup}" && python -c "import os; import yaml; from sensor_msgs.msg import PointCloud2; from ament_index_python.packages import get_package_prefix; from rosidl_runtime_py.get_interfaces import get_message_interfaces; from rosidl_runtime_py.utilities import get_message; from rclpy.type_support import check_for_type_support; package = 'walkable_or_msgs'; assert all(os.path.samefile(get_package_prefix(name), os.environ['WALKABLEOR_INSTALL']) for name in ('ros_tcp_endpoint', package)); messages = get_message_interfaces([package])[package]; assert messages; [check_for_type_support(get_message(package + '/' + name)) for name in messages]" && ros2 run ros_tcp_endpoint default_server_endpoint --help
+            call "{OverlaySetup}" && python -c "import os; import yaml; from sensor_msgs.msg import PointCloud2; from point_cloud_interfaces.msg import CompressedPointCloud2; from ament_index_python.packages import get_package_prefix; from rosidl_runtime_py.get_interfaces import get_message_interfaces; from rosidl_runtime_py.utilities import get_message; from rclpy.type_support import check_for_type_support; package = 'walkable_or_msgs'; assert all(os.path.samefile(get_package_prefix(name), os.environ['WALKABLEOR_INSTALL']) for name in ('ros_tcp_endpoint', package, 'point_cloud_interfaces')); check_for_type_support(CompressedPointCloud2); messages = get_message_interfaces([package])[package]; assert messages; [check_for_type_support(get_message(package + '/' + name)) for name in messages]" && ros2 run ros_tcp_endpoint default_server_endpoint --help
             """);
         start.Environment["WALKABLEOR_INSTALL"] = InstallPrefix;
         await WindowsOperations.RunAsync(start, log, TimeSpan.FromMinutes(2));
